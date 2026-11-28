@@ -121,7 +121,8 @@ public final class MainActivity extends Activity {
     private float density;
     private ReminderScreens reminders;
     private final Runnable updateReminders = () -> {
-        if (screen == SCREEN_WIDGETS && hasWindowFocus()) reminders.resume();
+        if (reminders.busy()) return;
+        if (hasWindowFocus() && !openUrgent() && screen == SCREEN_WIDGETS) reminders.resume();
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener reminderChanges = (store, key) -> {
         mainHandler.removeCallbacks(updateReminders);
@@ -178,7 +179,8 @@ public final class MainActivity extends Activity {
             };
             try { la.registerCallback(pkgCb); } catch (Exception ignored) { pkgCb = null; }
         }
-        boolean requestHome = !openReminder(getIntent()) && b == null;
+        reminderScreens();
+        boolean requestHome = !openUrgent() && !openReminder(getIntent()) && b == null;
         loadAsync();
         View decor = getWindow().getDecorView();
         decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
@@ -204,6 +206,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (openUrgent()) return;
         if (reminders != null && screen == SCREEN_WIDGETS) {
             refreshReminders();
             reminders.resume();
@@ -298,12 +301,13 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (openReminder(intent)) return;
+        if (openUrgent() || openReminder(intent)) return;
         if (screen != SCREEN_MAIN) showMain();
         list.setSelection(0);
     }
 
     @Override public void onBackPressed() {
+        if (openUrgent()) return;
         if (screen == SCREEN_WIDGETS) reminders.back();
         else if (screen == SCREEN_HIDDEN || screen == SCREEN_APP_LIMITS) showSettings();
         else if (screen == SCREEN_RENAME) {
@@ -361,6 +365,17 @@ public final class MainActivity extends Activity {
             ReminderDelivery.store(this).registerOnSharedPreferenceChangeListener(reminderChanges);
         }
         return reminders;
+    }
+
+    boolean openUrgent() {
+        for (org.json.JSONObject item : ReminderDelivery.all(this)) {
+            long due = item.optLong("pending");
+            if (item.optBoolean("urgent") && due > 0) {
+                reminderScreens().read(item.optString("id"), due);
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean openReminder(Intent intent) {
@@ -2000,12 +2015,14 @@ public final class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setMinimumHeight(dp(56));
-        ImageView arrow = new ImageView(this);
-        arrow.setImageResource(R.drawable.ic_page_back);
-        arrow.setContentDescription(backLabel);
-        arrow.setScaleType(ImageView.ScaleType.CENTER);
-        arrow.setOnClickListener(v -> back.run());
-        header.addView(arrow, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        if (back != null) {
+            ImageView arrow = new ImageView(this);
+            arrow.setImageResource(R.drawable.ic_page_back);
+            arrow.setContentDescription(backLabel);
+            arrow.setScaleType(ImageView.ScaleType.CENTER);
+            arrow.setOnClickListener(v -> back.run());
+            header.addView(arrow, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
         TextView heading = pageText(title, 18, false);
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);

@@ -119,7 +119,8 @@ public final class ReminderDelivery extends BroadcastReceiver {
         if (item == null) item = draft;
         boolean timingChanged = !item.optString("reminderMode", "schedule").equals(draft.optString("reminderMode", "schedule"))
                 || !object(item, "schedule").toString().equals(object(draft, "schedule").toString())
-                || item.optBoolean("rotation") != draft.optBoolean("rotation");
+                || item.optBoolean("rotation") != draft.optBoolean("rotation")
+                || item.optInt("offset", 5) != draft.optInt("offset", 5);
         if (timingChanged || !item.has("since")) {
             put(item, "schedule", object(draft, "schedule"));
             put(item, "since", System.currentTimeMillis() - 1);
@@ -130,7 +131,8 @@ public final class ReminderDelivery extends BroadcastReceiver {
             }
         }
         boolean modeChanged = item.optBoolean("rotation") != draft.optBoolean("rotation");
-        boolean priorityChanged = item.optBoolean("must") != draft.optBoolean("must");
+        boolean priorityChanged = item.optBoolean("must") != draft.optBoolean("must")
+                || item.optBoolean("urgent") != draft.optBoolean("urgent");
         if (modeChanged) {
             item.remove("progress");
             item.remove("current");
@@ -153,7 +155,7 @@ public final class ReminderDelivery extends BroadcastReceiver {
             item.remove("readCounts");
             item.remove("readKey");
         }
-        for (String key : new String[]{"title", "entries", "rotation", "shuffle", "must", "reminderMode", "offset", "parent", "details", "stopForDay"}) {
+        for (String key : new String[]{"title", "entries", "rotation", "shuffle", "must", "urgent", "reminderMode", "savedReminderMode", "offset", "parent", "details", "stopForDay"}) {
             put(item, key, draft.opt(key));
         }
         if (timingChanged || priorityChanged) { cancelAlerts(context, id); PrayerTimes.cancelNotification(context, id); }
@@ -234,14 +236,18 @@ public final class ReminderDelivery extends BroadcastReceiver {
         refresh(context, false);
     }
 
-    static void readEntry(Context context, String id, long occurrence, int index) {
+    static void readEntry(Context context, String id, long occurrence, int index, boolean finish) {
         JSONObject item = get(context, id);
         if (item == null || (occurrence != 0 && !canOpen(item, occurrence))) return;
         JSONArray entries = item.optJSONArray("entries");
         if (entries == null || index < 0 || index >= entries.length() || CollectionProgress.remaining(item, index, occurrence) == 0) return;
-        CollectionProgress.readOnce(item, index, occurrence);
-        if (item.optBoolean("rotation")) item.remove("pending");
+        CollectionProgress.read(item, index, occurrence, finish);
+        if (item.optBoolean("rotation") && !item.optBoolean("urgent")) item.remove("pending");
         if (CollectionProgress.allRead(item, occurrence)) {
+            if (item.optBoolean("urgent")) {
+                item.remove("pending");
+                put(item, "since", System.currentTimeMillis());
+            }
             cancelAlerts(context, id);
             PrayerTimes.cancelNotification(context, id);
             if (object(item, "schedule").optBoolean("fromDone") && occurrence > 0
@@ -289,6 +295,7 @@ public final class ReminderDelivery extends BroadcastReceiver {
         List<Delivery> alerts = new ArrayList<>();
         for (JSONObject item : all(context)) {
             if (!"schedule".equals(item.optString("reminderMode", "schedule"))) continue;
+            if (item.optBoolean("urgent") && item.optLong("pending") > 0) continue;
             long oldCurrent = item.optLong("current");
             JSONObject rule = object(item, "schedule");
             long since = Math.min(now, item.optLong("since", now));
@@ -315,14 +322,14 @@ public final class ReminderDelivery extends BroadcastReceiver {
             } else if (!recover && !exhausted && item.optBoolean("rotation")) {
                 if (!item.has("pending") && !plan.deliveries.isEmpty()) {
                     ReminderSchedule.Due due = plan.deliveries.get(0);
-                    if (now < due.expires) alerts.add(new Delivery(context, item, due));
+                    if (item.optBoolean("urgent") || now < due.expires) alerts.add(new Delivery(context, item, due));
                 }
             } else if (!recover && !exhausted) for (ReminderSchedule.Due due : plan.deliveries) {
                 if (complete(item, due.occurrence)) continue;
                 if (due.occurrence > now) {
                     put(object(item, "upcoming"), String.valueOf(due.occurrence), true);
                 }
-                if (item.optBoolean("must") || now < due.expires) alerts.add(new Delivery(context, item, due));
+                if (item.optBoolean("must") || item.optBoolean("urgent") || now < due.expires) alerts.add(new Delivery(context, item, due));
             }
             if (plan.alert > 0 || oldCurrent != item.optLong("current") || recover || item.optLong("since") > now) {
                 put(item, "since", now);
@@ -382,10 +389,15 @@ public final class ReminderDelivery extends BroadcastReceiver {
         }
     }
 
+    static void deliverPrayer(Context context, JSONObject item, long occurrence) {
+        deliver(new Delivery(context, item, new ReminderSchedule.Due(occurrence, occurrence + 3_600_000L)));
+    }
+
     private static void deliver(Delivery delivery) {
         JSONObject item = get(delivery.context, delivery.id);
-        if (item == null || CollectionProgress.allRead(item, delivery.occurrence)) return;
-        if (item.optBoolean("must") || !overlayAvailable(delivery.context)) {
+        if (item == null || CollectionProgress.allRead(item, delivery.occurrence)
+                || (item.optBoolean("urgent") && item.optLong("pending") > 0)) return;
+        if (item.optBoolean("must") || item.optBoolean("urgent") || !overlayAvailable(delivery.context)) {
             sendNotification(delivery, item);
         } else {
             pills.add(delivery);
@@ -451,7 +463,16 @@ public final class ReminderDelivery extends BroadcastReceiver {
     }
 
     private static void recorded(Delivery alert, JSONObject item) {
-        if (!item.optBoolean("rotation")) return;
+        if (item.optBoolean("urgent")) {
+            put(item, "current", alert.occurrence);
+            put(item, "pending", alert.occurrence);
+            persist(alert.context, item);
+            return;
+        }
+        if (!item.optBoolean("rotation")) {
+            if (!"schedule".equals(item.optString("reminderMode", "schedule"))) persist(alert.context, item);
+            return;
+        }
         cancelNotification(alert.context, alert.id, item.optLong("current"));
         put(item, "current", alert.occurrence);
         if (item.optBoolean("must")) put(item, "pending", alert.occurrence);
@@ -461,7 +482,7 @@ public final class ReminderDelivery extends BroadcastReceiver {
     private static void sendNotification(Delivery alert, JSONObject item) {
         Context context = alert.context;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        boolean must = item.optBoolean("must");
+        boolean must = item.optBoolean("must") || item.optBoolean("urgent");
         String channel = must ? MUST_READ : GENTLE;
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(new NotificationChannel(channel,

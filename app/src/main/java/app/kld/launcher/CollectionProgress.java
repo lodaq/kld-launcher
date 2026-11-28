@@ -26,6 +26,10 @@ final class CollectionProgress {
     }
 
     static void readOnce(JSONObject item, int index, long occurrence) {
+        read(item, index, occurrence, false);
+    }
+
+    static void read(JSONObject item, int index, long occurrence, boolean finish) {
         if (remaining(item, index, occurrence) == 0) return;
         try {
             String key = progressKey(item, occurrence);
@@ -35,7 +39,7 @@ final class CollectionProgress {
             }
             JSONObject counts = item.getJSONObject("readCounts");
             String entry = Integer.toString(index);
-            counts.put(entry, counts.optInt(entry) + 1);
+            counts.put(entry, counts.optInt(entry) + (finish ? remaining(item, index, occurrence) : 1));
         } catch (org.json.JSONException e) { throw new IllegalStateException(e); }
     }
 

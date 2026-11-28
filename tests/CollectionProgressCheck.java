@@ -19,6 +19,9 @@ public final class CollectionProgressCheck {
         CollectionProgress.readOnce(item, 1, 300);
         check(CollectionProgress.allRead(item, 400), "Completed collection stays complete across reminders");
         item.put("readKey", "day:old");
+        CollectionProgress.read(item, 0, 400, true);
+        check(CollectionProgress.remaining(item, 0, 400) == 0, "Finish all repetitions");
+        item.put("readKey", "day:old");
         check(CollectionProgress.remaining(item, 0, 400) == 3, "New day resets repeats");
         item.put("stopForDay", false);
         CollectionProgress.readOnce(item, 0, 500);

@@ -44,12 +44,12 @@ A named page containing widgets, including other Groups. Deleting a Group moves 
 A widget showing the day's prayer times calculated from the phone's location and local time zone. Collection reminders after Fajr or Maghrib use these same calculations.
 
 **Reminder**:
-An optional setting of a Collection, not a widget type. It can use a custom Schedule or a quiet notification after Fajr or Maghrib.
+An optional setting of a Collection, not a widget type. Its Schedule can use a clock time or a time after Fajr or Maghrib.
 
 **Schedule**:
 The dates, times, or repeat intervals that determine when a Collection's Reminder is due.
 
 **Priority**:
-How a custom scheduled collection Reminder calls for attention. Gentle uses a floating pill while the phone is in use and a quiet notification when the phone is locked or the pill is unavailable. Must-Read uses an audible alert and keeps the delivery pending until the user handles it. Prayer-relative reminders are quiet.
+How a scheduled collection Reminder calls for attention. Gentle uses a floating pill while the phone is in use and a quiet notification when the phone is locked or the pill is unavailable. Must-Read uses an audible alert and keeps the delivery pending until the user handles it. Urgent keeps the launcher on the entire collection until it is complete; Android system controls and other apps may still be accessible.
 
-Collections share repetition and completion controls: tapping the full entry or Read once decreases its remaining count; the final tap (Finished) hides it. Stop after completing today is available on every Collection and defaults to On. Progress survives app restarts, completed entries are skipped by rotating reminders, and completing a Collection suppresses its reminders until the next local day. Turning the option Off resets scheduled progress for each occurrence; collections without a scheduled occurrence track the local day.
+Collections share repetition and completion controls: tapping the full entry or the minus button decreases its remaining count; the checkmark finishes all remaining repetitions for that entry. Stop after completing today is available on every Collection and defaults to On. Progress survives app restarts, completed entries are skipped by rotating reminders, and completing a Collection suppresses its reminders until the next local day. Turning the option Off resets scheduled progress for each occurrence; collections without a scheduled occurrence track the local day.

@@ -134,7 +134,7 @@ final class ReminderScreens {
             activity.addPageDivider(items);
         }
         permissionRows(items, collections.stream().anyMatch(item ->
-                "schedule".equals(item.optString("reminderMode", "schedule")) && !item.optBoolean("must")));
+                !"off".equals(item.optString("reminderMode", "schedule")) && !item.optBoolean("must") && !item.optBoolean("urgent")));
     }
 
     private void reorder() {
@@ -240,7 +240,7 @@ final class ReminderScreens {
     }
 
     private String prayerReminder(JSONObject item) {
-        return "Quiet · " + item.optInt("offset", 5) + " min after "
+        return item.optInt("offset", 5) + " min after "
                 + ("fajr".equals(item.optString("reminderMode")) ? "Fajr" : "Maghrib");
     }
 
@@ -307,6 +307,8 @@ final class ReminderScreens {
         }
     }
 
+    boolean busy() { return busyScroll != null; }
+
     boolean onList() { return page == LIST && parent.isEmpty(); }
 
     boolean open(Intent intent) {
@@ -332,15 +334,17 @@ final class ReminderScreens {
         return String.format(Locale.getDefault(), "%d of %d complete", finished, total);
     }
 
-    private void read(String id, long due) {
+    void read(String id, long due) {
         JSONObject item = ReminderDelivery.get(activity, id);
         if (item == null) { list(); return; }
         page = READ;
         reading = id;
         boolean scheduled = "schedule".equals(item.optString("reminderMode", "schedule"));
-        occurrence = scheduled ? (ReminderDelivery.canOpen(item, due) ? due : item.optLong("current")) : 0;
-        LinearLayout items = screen(item.optString("title"), "Back to Widgets", this::list,
-                "Edit", 0, () -> edit(item));
+        occurrence = !"off".equals(item.optString("reminderMode", "schedule"))
+                ? (ReminderDelivery.canOpen(item, due) ? due : item.optLong("current")) : 0;
+        boolean urgent = item.optBoolean("urgent") && item.optLong("pending") > 0;
+        LinearLayout items = screen(item.optString("title"), urgent ? null : "Back to Widgets", urgent ? null : this::list,
+                urgent ? null : "Edit", 0, urgent ? null : () -> edit(item));
         JSONArray texts = item.optJSONArray("entries");
         long displayedOccurrence = occurrence;
         JSONArray metadata = item.optJSONArray("details");
@@ -352,7 +356,7 @@ final class ReminderScreens {
             if (remainingCounts[i] == 0) finished++;
         }
         activity.addPageSection(items, progress(finished, texts.length()));
-        boolean single = scheduled && item.optBoolean("rotation") && due > 0;
+        boolean single = !urgent && scheduled && item.optBoolean("rotation") && due > 0;
         for (int i = 0; i < texts.length(); i++) {
             int remaining = remainingCounts[i];
             if (remaining == 0 || (single && i != item.optInt("lastIndex", -1))) continue;
@@ -362,16 +366,24 @@ final class ReminderScreens {
             activity.addPageSection(items, "التكرار المتبقي: " + remaining);
             TextView entry = body(items, text);
             entry.setMinHeight(activity.dp(48));
-            Runnable finish = () -> {
+            java.util.function.Consumer<Boolean> read = finish -> {
                 int y = scroll.getScrollY();
-                updateWidget(() -> ReminderDelivery.readEntry(activity, id, displayedOccurrence, index), () -> {
-                    read(id, due);
-                    restoreScroll(y);
+                updateWidget(() -> ReminderDelivery.readEntry(activity, id, displayedOccurrence, index, finish), () -> {
+                    if (urgent && activity.openUrgent()) { restoreScroll(y); return; }
+                    if (urgent) activity.showMain();
+                    else { read(id, due); restoreScroll(y); }
                 });
             };
-            entry.setOnClickListener(v -> finish.run());
+            entry.setOnClickListener(v -> read.accept(false));
             entry.setContentDescription(text + " · " + remaining + " remaining. Tap after each reading.");
-            row(items, remaining == 1 ? "Finished" : "Read once", Integer.toString(remaining), finish);
+            LinearLayout actions = new LinearLayout(activity);
+            TextView once = activity.pageAction("", R.drawable.ic_read_once, () -> read.accept(false));
+            once.setContentDescription("Read once");
+            actions.addView(once);
+            TextView all = activity.pageAction("", R.drawable.ic_read_all, () -> read.accept(true));
+            all.setContentDescription("Finish repetitions");
+            actions.addView(all);
+            items.addView(actions);
             if (detail != null) {
                 if (!detail.optString("description").isEmpty()) body(items, detail.optString("description"));
                 JSONArray refs = detail.optJSONArray("sourceReference");
@@ -543,6 +555,8 @@ final class ReminderScreens {
             catch (org.json.JSONException e) { throw new IllegalStateException(e); }
         }
         rule = ReminderDelivery.object(draft, "schedule");
+        if (("fajr".equals(draft.optString("reminderMode")) || "maghrib".equals(draft.optString("reminderMode")))
+                && !rule.optBoolean("prayerDates")) initPrayerDates();
         entries.clear();
         details.clear();
         JSONArray texts = draft.optJSONArray("entries");
@@ -556,6 +570,14 @@ final class ReminderScreens {
         editor();
     }
 
+    private void initPrayerDates() {
+        put(rule, "start", ReminderSchedule.day(System.currentTimeMillis(), TimeZone.getDefault()));
+        put(rule, "repeat", ReminderSchedule.DAILY);
+        put(rule, "step", 1);
+        for (String key : new String[]{"end", "stop", "count", "weekdays", "ordinal", "fromDone"}) rule.remove(key);
+        put(rule, "prayerDates", true);
+    }
+
     private void editor() {
         page = EDIT;
         boolean existing = ReminderDelivery.get(activity, draft.optString("id")) != null;
@@ -567,22 +589,17 @@ final class ReminderScreens {
         field(items, "Title", draft.optString("title"), false, value -> put(draft, "title", value));
         row(items, "Group", parentTitle(draft), () -> chooseParent(draft, this::renderEditorAtScroll));
         String mode = draft.optString("reminderMode", "schedule");
-        String[] modes = {"off", "schedule", "fajr", "maghrib"};
-        String[] labels = {"Off", "Custom schedule", "After Fajr", "After Maghrib"};
-        row(items, "Reminder", labels[Arrays.asList(modes).indexOf(mode)], () ->
-                choose("Collection reminder", labels, Arrays.asList(modes).indexOf(mode), index -> {
-                    put(draft, "reminderMode", modes[index]); renderEditorAtScroll();
-                }));
-        if (mode.equals("fajr") || mode.equals("maghrib")) {
-            row(items, "Minutes after prayer", Integer.toString(draft.optInt("offset", 5)), () ->
-                    choose("Minutes after prayer", new String[]{"0", "5", "10", "15", "30"}, -1, index -> {
-                        put(draft, "offset", new int[]{0, 5, 10, 15, 30}[index]); renderEditorAtScroll();
-                    }));
-            activity.addPageSection(items, "Quiet notification · Phone location and local time");
-            row(items, "Prayer times and location", "", () -> {
-                new AlertDialog.Builder(activity).setMessage("Save the collection, then open a Prayer times widget to set or refresh phone location.")
-                        .setPositiveButton("OK", null).show();
-            });
+        row(items, "Reminder", mode.equals("off") ? "Off" : "On", () -> {
+            if (mode.equals("off")) put(draft, "reminderMode", draft.optString("savedReminderMode", "schedule"));
+            else { put(draft, "savedReminderMode", mode); put(draft, "reminderMode", "off"); }
+            renderEditorAtScroll();
+        });
+        if (!mode.equals("off")) {
+            String summary = mode.equals("schedule")
+                    ? (rule.optInt("repeat") == ReminderSchedule.ONCE
+                        ? dateText(rule.optInt("start")) : repeatSummary(rule))
+                    : prayerReminder(draft);
+            row(items, "Schedule", summary, this::schedule);
         }
         if (mode.equals("schedule")) {
             boolean rotation = draft.optBoolean("rotation");
@@ -597,11 +614,12 @@ final class ReminderScreens {
                         choose("Entry order", new String[]{"In order", "Random"}, draft.optBoolean("shuffle") ? 1 : 0,
                                 index -> { put(draft, "shuffle", index == 1); renderEditorAtScroll(); }));
             }
-            row(items, "Priority", draft.optBoolean("must") ? "Must-Read" : "Gentle", () ->
-                    choose("Priority", new String[]{"Gentle", "Must-Read"}, draft.optBoolean("must") ? 1 : 0,
-                            index -> { put(draft, "must", index == 1); renderEditorAtScroll(); }));
-            row(items, "Schedule", rule.optInt("repeat") == ReminderSchedule.ONCE
-                    ? dateText(rule.optInt("start")) : repeatSummary(rule), this::schedule);
+        }
+        if (!mode.equals("off")) {
+            int priority = draft.optBoolean("urgent") ? 2 : draft.optBoolean("must") ? 1 : 0;
+            row(items, "Priority", new String[]{"Gentle", "Must-Read", "Urgent"}[priority], () ->
+                    choose("Priority", new String[]{"Gentle", "Must-Read", "Urgent"}, priority,
+                            index -> { put(draft, "must", index == 1); put(draft, "urgent", index == 2); renderEditorAtScroll(); }));
         }
         row(items, "Stop after completing today", draft.optBoolean("stopForDay", true) ? "On" : "Off", () -> {
             put(draft, "stopForDay", !draft.optBoolean("stopForDay", true));
@@ -692,13 +710,14 @@ final class ReminderScreens {
         int width = until < 0 ? 1440 - from : Math.floorMod(until - from, 1440);
         String problem = null;
         if (title.isEmpty() || texts.length() == 0) problem = "Enter a title and at least one entry.";
-        if (problem == null && "schedule".equals(draft.optString("reminderMode", "schedule"))) {
+        if (problem == null && !"off".equals(draft.optString("reminderMode", "schedule"))) {
             if (rule.optInt("end", start) < start) problem = "Choose an end date on or after the start date.";
             else if (rule.optInt("stop", start) < start) problem = "Choose a repeat end date on or after the start date.";
-            else if (width == 0) problem = "Choose different start and end times.";
-            else if (repeat == ReminderSchedule.RANDOM && rule.optInt("step", 1) > width) {
+            else if (!"schedule".equals(draft.optString("reminderMode", "schedule")) && repeat >= ReminderSchedule.INTERVAL && until < 0) problem = "Choose when the prayer reminder window ends.";
+            else if ("schedule".equals(draft.optString("reminderMode", "schedule")) && width == 0) problem = "Choose different start and end times.";
+            else if ("schedule".equals(draft.optString("reminderMode", "schedule")) && repeat == ReminderSchedule.RANDOM && rule.optInt("step", 1) > width) {
                 problem = "Choose no more appearances than minutes in the window.";
-            } else if (repeat < ReminderSchedule.INTERVAL && until >= 0 && !rule.optBoolean("fromDone")) {
+            } else if ("schedule".equals(draft.optString("reminderMode", "schedule")) && repeat < ReminderSchedule.INTERVAL && until >= 0 && !rule.optBoolean("fromDone")) {
                 JSONArray times = rule.optJSONArray("times");
                 if (times != null) for (int i = 0; i < times.length(); i++) {
                     if (Math.floorMod(times.optInt(i) - from, 1440) >= width) {
@@ -742,9 +761,34 @@ final class ReminderScreens {
     private void schedule() {
         page = SCHEDULE;
         LinearLayout items = screen("Schedule", "Back to collection", this::editor, "Done", 0, this::editor);
-        int today = ReminderSchedule.day(System.currentTimeMillis(), new ReminderSchedule(rule).zone);
+        String mode = draft.optString("reminderMode", "schedule");
+        String[] modes = {"schedule", "fajr", "maghrib"};
+        int selected = Arrays.asList(modes).indexOf(mode);
+        row(items, "Time", mode.equals("schedule") ? timeText(ReminderSchedule.startMinute(rule)) : prayerReminder(draft), () ->
+                choose("Time", new String[]{"Choose time", "After Fajr", "After Maghrib"}, selected, index -> {
+                    if (index == 0) pickTime(ReminderSchedule.startMinute(rule), time -> {
+                        put(draft, "reminderMode", "schedule"); put(rule, "time", time); schedule();
+                    });
+                    else {
+                        put(draft, "reminderMode", modes[index]);
+                        if (!rule.optBoolean("prayerDates")) initPrayerDates();
+                        rule.remove("fromDone");
+                        schedule();
+                    }
+                }));
+        if (!mode.equals("schedule")) {
+            row(items, "Minutes after prayer", Integer.toString(draft.optInt("offset", 5)), () ->
+                    choose("Minutes after prayer", new String[]{"0", "5", "10", "15", "30"}, -1, index -> {
+                        put(draft, "offset", new int[]{0, 5, 10, 15, 30}[index]); schedule();
+                    }));
+            activity.addPageSection(items, "Phone location and local time");
+            row(items, "Prayer times and location", "", () ->
+                    new AlertDialog.Builder(activity).setMessage("Save the collection, then open a Prayer times widget to set or refresh phone location.")
+                            .setPositiveButton("OK", null).show());
+        }
+        int today = ReminderSchedule.day(System.currentTimeMillis(), mode.equals("schedule") ? new ReminderSchedule(rule).zone : TimeZone.getDefault());
         quickDates(items, "Today", () -> setDate(today), "Tomorrow", () -> setDate(today + 1));
-        quickDates(items, "Next week", () -> setDate(today + 7), "Tonight", () -> {
+        if (mode.equals("schedule")) quickDates(items, "Next week", () -> setDate(today + 7), "Tonight", () -> {
             ReminderSchedule schedule = new ReminderSchedule(rule);
             int localToday = ReminderSchedule.day(System.currentTimeMillis(), schedule.zone);
             if (schedule.time(localToday, 1200) <= System.currentTimeMillis()) localToday++;
@@ -754,9 +798,16 @@ final class ReminderScreens {
         int start = rule.optInt("start");
         row(items, "Start date", dateText(start), () -> pickDate(start, this::setDate));
         optionalDate(items, "End date", "end", "No date limit", this::schedule);
+        if (!mode.equals("schedule")) {
+            if (rule.optInt("repeat") >= ReminderSchedule.INTERVAL) {
+                int until = rule.optInt("until", -1);
+                row(items, "Window ends", until < 0 ? "Required" : timeText(until), () ->
+                        pickTime(until < 0 ? 720 : until, time -> { put(rule, "until", time); schedule(); }));
+            }
+            row(items, "Repeat", repeatSummary(rule), this::repeat);
+            return;
+        }
         int minute = ReminderSchedule.startMinute(rule);
-        row(items, "Time", timeText(minute) + (rule.has("time") ? "" : " default"), () ->
-                pickTime(minute, time -> { put(rule, "time", time); schedule(); }));
         if (rule.has("time")) row(items, "Clear time", "", () -> { rule.remove("time"); schedule(); });
         int until = rule.optInt("until", -1);
         row(items, "Window ends", until < 0 ? "No window" : timeText(until), () ->
@@ -852,8 +903,9 @@ final class ReminderScreens {
         page = REPEAT;
         LinearLayout items = scheduleSubpage("Repeat");
         int repeat = rule.optInt("repeat");
+        String[] frequencies = ReminderSchedule.REPEATS;
         row(items, "Frequency", ReminderSchedule.REPEATS[repeat], () ->
-                choose("Frequency", ReminderSchedule.REPEATS, repeat, index -> {
+                choose("Frequency", frequencies, repeat, index -> {
                     put(rule, "repeat", index);
                     if (repeat != index) {
                         put(rule, "step", index == ReminderSchedule.INTERVAL ? 30 : 1);
@@ -881,7 +933,7 @@ final class ReminderScreens {
                             rule.optBoolean("ordinal") ? 1 : 0,
                             index -> { put(rule, "ordinal", index == 1); repeat(); }));
         }
-        if (!draft.optBoolean("rotation") && repeat < ReminderSchedule.INTERVAL) {
+        if ("schedule".equals(draft.optString("reminderMode")) && !draft.optBoolean("rotation") && repeat < ReminderSchedule.INTERVAL) {
             row(items, "Repeat from", rule.optBoolean("fromDone") ? "Completion" : "Scheduled date", () ->
                     choose("Repeat from", new String[]{"Scheduled date", "Completion"},
                             rule.optBoolean("fromDone") ? 1 : 0,

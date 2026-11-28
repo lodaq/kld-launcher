@@ -158,6 +158,37 @@ final class ReminderSchedule {
         return plan;
     }
 
+    static int[] prayerWindowOffsets(int repeat, int step, int width, long seed, int day) {
+        if (width <= 0) return new int[0];
+        int slots = repeat == INTERVAL ? (width + step - 1) / step : Math.min(width, step);
+        int[] offsets = new int[slots];
+        Random random = repeat == RANDOM ? new Random(seed ^ (day * 0x9E3779B97F4A7C15L)) : null;
+        for (int i = 0; i < slots; i++) {
+            int begin = i * width / slots;
+            int span = (i + 1) * width / slots - begin;
+            offsets[i] = repeat == INTERVAL ? i * step : begin + random.nextInt(span);
+        }
+        return offsets;
+    }
+
+    int nextCalendarDay(int from) {
+        int start = data.optInt("start");
+        int end = Math.min(data.optInt("end", Integer.MAX_VALUE), data.optInt("stop", Integer.MAX_VALUE));
+        int repeat = data.optInt("repeat");
+        int step = Math.max(1, data.optInt("step", 1));
+        int limit = data.optInt("count");
+        if (repeat < ONCE || repeat > YEARLY) return -1;
+        Calendar anchor = date(start);
+        int used = 0;
+        for (int d = start; d <= end; d = nextDay(d, start, repeat, step)) {
+            if (repeat == ONCE && d != start) break;
+            if (!matches(repeat, step, d - start, anchor, date(d))) continue;
+            if (limit > 0 && ++used > limit) break;
+            if (d >= from) return d;
+        }
+        return -1;
+    }
+
     static int startMinute(JSONObject data) {
         return data.optInt("time", data.optInt("repeat") >= INTERVAL ? 0 : 540);
     }

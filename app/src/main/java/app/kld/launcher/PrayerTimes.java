@@ -1,22 +1,18 @@
 package app.kld.launcher;
 
 import android.app.AlarmManager;
-import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.location.Location;
-import android.os.Build;
 import java.util.Calendar;
 import java.util.GregorianCalendar;
 import java.util.TimeZone;
 
 public final class PrayerTimes extends BroadcastReceiver {
     private static final String ALARM = "app.kld.launcher.PRAYER_ALARM";
-    private static final String CHANNEL = "azkar_after_prayer";
     private static final double FAJR_ANGLE = 19.5, ISHA_ANGLE = 17.5;
 
     static android.content.SharedPreferences store(Context context) {
@@ -50,6 +46,7 @@ public final class PrayerTimes extends BroadcastReceiver {
         }
         Intent intent = new Intent(context, PrayerTimes.class).setAction(ALARM);
         intent.putExtra("collection", next.id);
+        intent.putExtra("when", next.when);
         PendingIntent pending = PendingIntent.getBroadcast(context, 0, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         try { alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.when, pending); }
@@ -75,28 +72,52 @@ public final class PrayerTimes extends BroadcastReceiver {
             return !mode.equals("fajr") && !mode.equals("maghrib");
         });
         if (collections.isEmpty()) return null;
-        TimeZone zone = TimeZone.getDefault();
-        Calendar day = Calendar.getInstance(zone);
-        day.setTimeInMillis(now);
-        for (int offset = 0; offset < 2; offset++) {
-            Calendar date = (Calendar) day.clone();
-            date.add(Calendar.DAY_OF_YEAR, offset);
-            int[] times = calculate(date, location.getLatitude(), location.getLongitude(), zone);
-            Next earliest = null;
-            for (org.json.JSONObject item : collections) {
-                int prayer = item.optString("reminderMode").equals("fajr") ? 0 : 4;
-                Calendar at = (Calendar) date.clone();
-                at.set(Calendar.HOUR_OF_DAY, times[prayer] / 60);
-                at.set(Calendar.MINUTE, times[prayer] % 60);
-                at.set(Calendar.SECOND, 0);
-                at.set(Calendar.MILLISECOND, 0);
-                at.add(Calendar.MINUTE, item.optInt("offset", 5));
-                if (at.getTimeInMillis() > now && (earliest == null || at.getTimeInMillis() < earliest.when))
-                    earliest = new Next(at.getTimeInMillis(), item.optString("id"));
-            }
-            if (earliest != null) return earliest;
+        Next earliest = null;
+        for (org.json.JSONObject item : collections) {
+            long when = nextPrayer(item, location, now);
+            if (when > 0 && (earliest == null || when < earliest.when))
+                earliest = new Next(when, item.optString("id"));
         }
-        return null;
+        return earliest;
+    }
+
+    private static long nextPrayer(org.json.JSONObject item, Location location, long now) {
+        TimeZone zone = TimeZone.getDefault();
+        int today = ReminderSchedule.day(now, zone);
+        org.json.JSONObject rule = item.optJSONObject("schedule");
+        ReminderSchedule calendar = rule != null && rule.optBoolean("prayerDates") ? new ReminderSchedule(rule) : null;
+        int repeat = rule == null ? ReminderSchedule.DAILY : rule.optInt("repeat", ReminderSchedule.DAILY);
+        boolean windowed = calendar != null && repeat >= ReminderSchedule.INTERVAL;
+        int limit = windowed ? rule.optInt("count") : 0;
+        int from = windowed && limit > 0 ? rule.optInt("start") : today - 1;
+        int end = windowed ? Math.min(rule.optInt("end", Integer.MAX_VALUE), rule.optInt("stop", Integer.MAX_VALUE)) : Integer.MAX_VALUE;
+        int used = 0;
+        while (true) {
+            int day = windowed ? Math.max(from, rule.optInt("start")) : calendar == null ? from : calendar.nextCalendarDay(from);
+            if (day < 0 || day > end) return 0;
+            Calendar date = Calendar.getInstance(zone);
+            Calendar fields = ReminderSchedule.date(day);
+            date.clear();
+            date.set(fields.get(Calendar.YEAR), fields.get(Calendar.MONTH), fields.get(Calendar.DAY_OF_MONTH));
+            int[] times = calculate(date, location.getLatitude(), location.getLongitude(), zone);
+            int prayer = item.optString("reminderMode").equals("fajr") ? 0 : 4;
+            int startMinute = times[prayer] + item.optInt("offset", 5);
+            int[] offsets = {0};
+            if (windowed) {
+                int width = Math.floorMod(rule.optInt("until") - startMinute, 1440);
+                if (width == 0) width = 1440;
+                offsets = ReminderSchedule.prayerWindowOffsets(repeat, Math.max(1, rule.optInt("step", 1)), width,
+                        item.optString("id").hashCode(), day);
+            }
+            for (int offset : offsets) {
+                if (limit > 0 && used++ >= limit) return 0;
+                Calendar at = (Calendar) date.clone();
+                at.add(Calendar.MINUTE, startMinute + offset);
+                long when = at.getTimeInMillis();
+                if (when > now) return when;
+            }
+            from = day + 1;
+        }
     }
 
     @Override public void onReceive(Context context, Intent intent) {
@@ -110,42 +131,24 @@ public final class PrayerTimes extends BroadcastReceiver {
         }
         String id = intent.getStringExtra("collection");
         org.json.JSONObject item = ReminderDelivery.get(context, id);
-        if (item != null && ("fajr".equals(item.optString("reminderMode"))
+        long when = intent.getLongExtra("when", 0);
+        Location location = saved(context);
+        if (location != null && when > 0 && item != null && nextPrayer(item, location, when - 1) == when && ("fajr".equals(item.optString("reminderMode"))
                 || "maghrib".equals(item.optString("reminderMode")))) {
-            notifyAzkar(context, item);
+            notifyAzkar(context, item, when);
             // Deliver every collection due at the same prayer, not just the first one.
             for (org.json.JSONObject other : ReminderDelivery.all(context)) {
                 if (!other.optString("id").equals(id)
-                        && other.optString("reminderMode").equals(item.optString("reminderMode"))
-                        && other.optInt("offset", 5) == item.optInt("offset", 5)) notifyAzkar(context, other);
+                        && (other.optString("reminderMode").equals("fajr") || other.optString("reminderMode").equals("maghrib"))
+                        && nextPrayer(other, location, when - 1) == when) notifyAzkar(context, other, when);
             }
         }
         schedule(context);
     }
 
-    private static void notifyAzkar(Context context, org.json.JSONObject item) {
+    private static void notifyAzkar(Context context, org.json.JSONObject item, long when) {
         if (item.optBoolean("stopForDay", true) && CollectionProgress.allRead(item, 0)) return;
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(CHANNEL, "أذكار بعد الصلاة",
-                    NotificationManager.IMPORTANCE_LOW);
-            channel.setSound(null, null);
-            channel.enableVibration(false);
-            manager.createNotificationChannel(channel);
-        }
-        String title = item.optString("title"), id = item.optString("id");
-        Intent open = new Intent(context, MainActivity.class).setAction(ReminderDelivery.OPEN)
-                .setClassName(context, context.getPackageName() + ".ReminderEntry")
-                .setData(android.net.Uri.fromParts("kld-reminder", id + "/0", null))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent tap = PendingIntent.getActivity(context, id.hashCode(), open,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
-        manager.notify("collection:" + id, 0, builder.setSmallIcon(R.drawable.ic_launcher)
-                .setContentTitle(title).setContentText("حان وقت الأذكار")
-                .setContentIntent(tap).setAutoCancel(true)
-                .setDefaults(0).setPriority(Notification.PRIORITY_LOW).build());
+        ReminderDelivery.deliverPrayer(context, item, when);
     }
 
     static int[] calculate(Calendar localDate, double latitude, double longitude, TimeZone zone) {
