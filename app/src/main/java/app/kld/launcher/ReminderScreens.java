@@ -390,7 +390,6 @@ final class ReminderScreens {
     void importCollections(Uri uri) {
         Context context = activity.getApplicationContext();
         String targetParent = parent;
-        ScrollView current = scroll;
         String failure = "Import failed. Choose valid collection JSON under 2 MB. Existing data was kept.";
         new Thread(() -> {
             JSONArray incoming;
@@ -407,25 +406,25 @@ final class ReminderScreens {
                     incoming = CollectionStore.validate(output.toString("UTF-8"));
                 }
             } catch (Exception invalid) {
-                showImportResult(current, failure);
+                showImportResult(failure, false);
                 return;
             }
             ReminderDelivery.runInBackground(() -> {
                 try {
                     JSONObject group = WidgetStore.node(context, targetParent);
                     WidgetStore.importCollections(context, incoming, group == null ? "" : targetParent, false);
-                    showImportResult(current, "Imported " + incoming.length() + " collection widgets");
+                    showImportResult("Imported " + incoming.length() + " collection widgets", true);
                 } catch (Exception invalid) {
-                    showImportResult(current, failure);
+                    showImportResult(failure, false);
                 }
             });
         }, "collection-import").start();
     }
 
-    private void showImportResult(ScrollView current, String message) {
+    private void showImportResult(String message, boolean imported) {
         activity.runOnUiThread(() -> {
             if (!activity.isShowingReminderScreen()) return;
-            if (scroll == current) list();
+            if (imported && page == LIST) resume();
             new AlertDialog.Builder(activity).setMessage(message).setPositiveButton("OK", null).show();
         });
     }
