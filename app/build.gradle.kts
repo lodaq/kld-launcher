@@ -15,7 +15,6 @@ android {
             optimization {
                 enable = true
             }
-            proguardFiles("proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug") // personal use: the debug key is fine
         }
     }

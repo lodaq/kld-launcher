@@ -5,8 +5,8 @@ Principle: the launcher is a list of words and a row of icons. Anything that doe
 ## Hard budget
 - Zero dependencies. Java only. No AndroidX, no Kotlin.
 - No animation of any kind: no transitions, no ripple, no fades, no layout animation.
-- Icons exist only in the Dock, and in the App list when Show icons is On (default Off).
-- No services, receivers, or idle background work. At idle the app does nothing; transient short-lived worker threads run only to rasterize icons when loading/toggling `Show icons`, to query today's app usage when `Show time today` is On or `App limits` are set, or to close previous background processes when `Close previous app` is On.
+- Use app icons in the Dock and in the App list when Show icons is On (default Off). Widgets can use monochrome icons for actions.
+- No services or polling. Transient worker threads rasterize icons, query today's app usage, and close previous background processes as needed. The Reminder receiver delivers due reminders and restores alarms on system scheduling events. See [ADR 0003](./docs/adr/0003-scheduled-reminder-delivery.md).
 
 ## Colour (ARGB constants at the top of MainActivity)
 - BACKGROUND 0xFF000000 (true black)
@@ -34,11 +34,13 @@ No bold, italic, letter spacing or all caps.
 - Dock slot: an icon only, 40dp inside the 56dp bar, no label (dimmed when blocked by a daily limit). The icon's accessibility description is the app name. An empty slot is blank.
 - Settings button: outline gear, 24dp drawing, stroke only, TEXT_SECONDARY. It is one VectorDrawable (res/drawable/ic_settings.xml). It is not an App and does not use a Dock slot. Its position in the Dock can be changed via Sort dock.
 - Settings screen: a title row, then one row per setting, each separated by a DIVIDER line. Label on the left, value on the right in SECONDARY. Toggles are the words On and Off, not switch widgets. Tapping a row changes it in place.
-- Settings rows in this build: "Show icons" (On or Off, default Off), "Show time today" (On or Off, default Off; requests Android Usage Access when toggled On without permission and shows today's foreground duration per App), "Show clones" (On or Off, default Off; discovers Android Work Profiles and Android 14+ Clone Profiles), "Close previous app" (On or Off, default Off; calls ActivityManager.killBackgroundProcesses on other launcher packages when launching an app, effective on Android <= 13), "Hidden apps" (opens a list of Apps to hide or unhide), "App limits" (requires device owner verification via biometric or device credential when a screen lock is set, then opens a list of primary Apps to set a daily usage limit via Usage Access), "Sort order" ("Most used" or "A to Z", default "Most used"), "Sort dock" (reorders the Settings button and Docked apps), "Manage apps" (opens the system app settings), and "Phone performance boost" (trims background processes of other launcher packages on a short-lived worker thread).
-- App icon: a white letter K on black, drawn as vectors: res/drawable/ic_launcher.xml, ic_launcher_fg.xml and the adaptive res/drawable-anydpi-v26/ic_launcher.xml. These and ic_settings.xml are the only resource files.
+- Settings rows in this build: "Show icons" (On or Off, default Off), "Show time today" (On or Off, default Off; requests Android Usage Access when toggled On without permission and shows today's foreground duration per App), "Show clones" (On or Off, default Off; discovers Android Work Profiles and Android 14+ Clone Profiles), "Close previous app" (On or Off, default Off; calls ActivityManager.killBackgroundProcesses on other launcher packages when launching an app, effective on Android <= 13), "Hidden apps" (opens a list of Apps to hide or unhide), "App limits" (requires device owner verification via biometric or device credential when a screen lock is set, then opens a list of primary Apps to set a daily usage limit via Usage Access), "Sort order" ("Most used" by default or "A to Z"), "Sort dock" (reorders the Settings button and Docked apps), "Manage apps" (opens the system app settings), and "Phone performance boost" (trims background processes of other launcher packages on a short-lived worker thread).
+- App icon: a white letter K on black, drawn as vectors: res/drawable/ic_launcher.xml, ic_launcher_fg.xml and the adaptive res/drawable-anydpi-v26/ic_launcher.xml.
+- Widgets uses a fixed header with a back arrow and room for a text action. Widgets contains Collection, Prayer times, and Group widgets. Add widget opens the type chooser. Reorder widgets opens Up/Down controls for one saved order shared by all widget types on the current page; root and each Group keep separate orders. Each widget has Edit and Delete in its settings; Groups open a separate page of widgets and support nested groups. Deleting a Group moves its children to its parent page. Local JSON imports merge Collection widgets by ID and preserve their settings. Collections show repeat counts, descriptions, and available sources; their optional reminders use either a custom schedule or quiet notifications after Fajr/Maghrib. Prayer times and prayer-relative reminders share the phone location, local time zone, and calculation. The editor keeps Save visible. Checklist entries use monochrome checkboxes.
+- Collections share repetition and completion controls: tapping the full entry or Read once decreases its remaining count; the final tap (Finished) hides it. Stop after completing today is available on every Collection and defaults to On. Progress survives app restarts, completed entries are skipped by rotating reminders, and completing a Collection suppresses its reminders until the next local day. Turning the option Off resets scheduled progress for each occurrence; collections without a scheduled occurrence track the local day.
 
 ## Behaviour
-- Tap an App to launch it. Launch count goes up by one, from the list or the Dock. If a daily limit is reached, tapping the App or its shortcuts does not launch it.
+- Tap an App to launch it. Successful launches from the App list and Dock update the on-device count used by Most used sorting. If a daily limit is reached, tapping the App or its shortcuts does not launch it.
 - Long-press an App (list or Dock): opens the App options screen showing up to five enabled app shortcuts (from LauncherApps.getShortcuts on Android 7.1+ when the launcher holds shortcut host permission, omitted when blocked), "Pin to dock" (or "Unpin from dock" + "Move left" / "Move right" when docked), "Daily limit" (for primary Apps), "Rename", "App info", and "Uninstall" (for removable apps).
 - Long-press the Settings button (or tap "Sort dock" in Settings): opens the Sort dock screen with Up and Down controls to reorder the Settings button and Docked apps across the six Dock cells.
 - An App is in the Dock or in the App list, never both.
@@ -47,7 +49,9 @@ No bold, italic, letter spacing or all caps.
 - Home press: scroll the list to the top with setSelection(0). Never smooth scroll. If any sub-screen (Settings, Hidden apps, App limits, App limit, Sort dock, App options, or Rename) is open, return to the list.
 - Back: does nothing on the list. On Settings or App options it returns to the list; on Hidden apps or App limits it returns to Settings; on App limit or Rename it returns to App limits or App options; on Sort dock it returns to Settings (or the list if opened from the Settings button).
 - Default Home prompt: on a cold start, if kld launcher is not the default Home app, show the system prompt to make it so (RoleManager on Android 10 and later, the Home settings screen before that). Nothing is shown once it is the default. The manifest also has a LAUNCHER filter so the app can be opened once from the old launcher.
-- No empty states, toasts or dialogs. Swallow errors silently.
+- Swipe right on the App list or tap Widgets in Settings to open Widgets. Back or a left swipe from the Widgets list returns to the App list.
+- [Collection reminders](./docs/reminders.md) use native date and time pickers and confirmation dialogs in the editor. The floating pill is a temporary overlay with one line of text.
+- No empty states, toasts or dialogs in the App list or Dock. Swallow errors silently.
 
 ## Memory rules for icons
 - Dock icons (at most five) and List icons (when Show icons is On) are pre-rasterized to `40dp` / `32dp` bitmaps on a short-lived worker thread so `getView` and app launch never block the UI thread.
@@ -61,6 +65,3 @@ No bold, italic, letter spacing or all caps.
 - The label cache is cleared when the system language changes.
 - Right-to-left languages are supported (supportsRtl is on): use start and end APIs such as setCompoundDrawablesRelative, never left and right.
 - Every new feature is checked against the Hard budget. If it costs memory, a thread or a dependency, it is off by default and loads lazily.
-
-## Not in this build
-Planned for later, do not build yet: a "Show launch counts" setting (the count on the right of each row in SECONDARY). Counting itself is in this build: the Launch count ranks the App list when Sort order is "Most used".

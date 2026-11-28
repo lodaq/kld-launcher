@@ -15,9 +15,7 @@ Each checkbox is a single, standalone feature task.
 - [ ] **Keyboard / D-pad launch**: Support hardware keyboard typing to filter and Enter to launch the top App.
 
 ## Sorting & Ranking
-- [ ] **Show launch counts**: Add a "Show launch counts" setting (On/Off, default Off) showing each App's Launch count on the right of its row in secondary text color.
-- [x] **Sort modes**: Add a Settings option to switch App list order between Most used (default) and A to Z.
-- [ ] **Reset launch counts**: Add a Settings action to zero all Launch counts without resetting the Dock or other preferences.
+- [x] **Sort modes**: Switch the App list between Most used (default) and A to Z.
 
 ## Dock & Layout
 - [ ] **Lock dock**: Add a Settings toggle to disable Dock sorting and pin/unpin changes so Docked apps cannot be moved accidentally.
@@ -27,5 +25,5 @@ Each checkbox is a single, standalone feature task.
 
 ## System & Maintenance
 - [x] **Optimize icon loading / scrolling**: Improve performance and eliminate scroll lag when `Show icons` is On (e.g. avoid synchronous main-thread `PackageManager.getActivityIcon()` / bitmap decoding during `ListView` scrolling).
-- [ ] **Export / import settings**: Add Settings actions to export and restore Dock, hidden apps, custom names, Launch counts, and toggles using Android's system document picker (since `allowBackup` is disabled).
+- [ ] **Export / import settings**: Add Settings actions to export and restore Dock, hidden apps, custom names, and toggles using Android's system document picker (since `allowBackup` is disabled).
 - [x] **Phone performance boost**: Add a button inside Settings to improve the performance of the phone (within Android's unprivileged launcher constraints, e.g. clearing launcher caches or jumping to system device-care / running-services settings).

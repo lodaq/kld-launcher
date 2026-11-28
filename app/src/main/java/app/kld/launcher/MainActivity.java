@@ -8,6 +8,7 @@ import android.app.role.RoleManager;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
@@ -42,6 +43,8 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AbsListView;
@@ -63,15 +66,17 @@ import java.util.Map;
 import java.util.Objects;
 
 public final class MainActivity extends Activity {
-    private static final int BG = 0xFF000000, TEXT = 0xFFFFFFFF, SEC = 0xFF8A8A8A, DIV = 0xFF222222;
+    private static final int BG = 0xFF000000;
+    static final int TEXT = 0xFFFFFFFF, SEC = 0xFF8A8A8A, DIV = 0xFF222222;
     private static final int DOCK_MAX = 5, DOCK_CELLS = DOCK_MAX + 1, MAX_SHORTCUTS = 5;
     private static final int SCREEN_MAIN = 0, SCREEN_SETTINGS = 1, SCREEN_HIDDEN = 2, SCREEN_SORT_DOCK = 3,
-            SCREEN_APP_MENU = 4, SCREEN_APP_LIMITS = 5, SCREEN_APP_LIMIT = 6, SCREEN_RENAME = 7;
+            SCREEN_APP_MENU = 4, SCREEN_APP_LIMITS = 5, SCREEN_APP_LIMIT = 6, SCREEN_RENAME = 7,
+            SCREEN_WIDGETS = 8;
     private static final int REQ_HOME = 1, REQ_OWNER = 2;
     private static final int[] LIMIT_MINS = {0, 1, 5, 10, 15, 30, 45, 60, 90, 120, 180, 240};
     private static final String GEAR_KEY = "_gear";
 
-    static final class App { String key, label; ComponentName cn; UserHandle user; int n; }
+    static final class App { String key, label; ComponentName cn; UserHandle user; int launches; }
     private static final class RowTag {
         String key, label, timeText;
         Drawable icon;
@@ -114,6 +119,16 @@ public final class MainActivity extends Activity {
     private volatile int iconGen, iconWorkingGen = -1, usageGen, usageWorkingGen = -1, loadGen, loadWorkingGen = -1;
     private long lastUsageUptime, lastUsageDayStart;
     private float density;
+    private ReminderScreens reminders;
+    private final Runnable updateReminders = () -> {
+        if (screen == SCREEN_WIDGETS && hasWindowFocus()) reminders.resume();
+    };
+    private final SharedPreferences.OnSharedPreferenceChangeListener reminderChanges = (store, key) -> {
+        mainHandler.removeCallbacks(updateReminders);
+        mainHandler.post(updateReminders);
+    };
+    private float swipeX, swipeY;
+    private boolean trackingSwipe, handledSwipe;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -163,8 +178,23 @@ public final class MainActivity extends Activity {
             };
             try { la.registerCallback(pkgCb); } catch (Exception ignored) { pkgCb = null; }
         }
-        if (b == null) askDefaultHome();
+        boolean requestHome = !openReminder(getIntent()) && b == null;
         loadAsync();
+        View decor = getWindow().getDecorView();
+        decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                decor.getViewTreeObserver().removeOnPreDrawListener(this);
+                mainHandler.post(() -> {
+                    if (requestHome) askDefaultHome();
+                    Context context = getApplicationContext();
+                    ReminderDelivery.runInBackground(() -> {
+                        ReminderDelivery.refresh(context, false);
+                        PrayerTimes.schedule(context);
+                    });
+                });
+                return true;
+            }
+        });
     }
 
     @Override protected void onStart() {
@@ -174,6 +204,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (reminders != null && screen == SCREEN_WIDGETS) {
+            refreshReminders();
+            reminders.resume();
+        }
         if (screen == SCREEN_SETTINGS && pendingUsagePerm) {
             pendingUsagePerm = false;
             if (hasUsagePermission()) {
@@ -198,6 +232,17 @@ public final class MainActivity extends Activity {
             showMain();
         } else if (screen == SCREEN_APP_LIMITS) {
             syncUsage();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 4 && reminders != null) {
+            boolean granted = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED
+                    || checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+            reminders.locationPermissionResult(granted);
         }
     }
 
@@ -244,6 +289,7 @@ public final class MainActivity extends Activity {
             try { la.unregisterCallback(pkgCb); } catch (Exception ignored) { }
         }
         if (mainHandler != null) mainHandler.removeCallbacksAndMessages(null);
+        if (reminders != null) ReminderDelivery.store(this).unregisterOnSharedPreferenceChangeListener(reminderChanges);
         iconCache = null;
         dockCache.evictAll();
         super.onDestroy();
@@ -252,12 +298,14 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (openReminder(intent)) return;
         if (screen != SCREEN_MAIN) showMain();
         list.setSelection(0);
     }
 
     @Override public void onBackPressed() {
-        if (screen == SCREEN_HIDDEN || screen == SCREEN_APP_LIMITS) showSettings();
+        if (screen == SCREEN_WIDGETS) reminders.back();
+        else if (screen == SCREEN_HIDDEN || screen == SCREEN_APP_LIMITS) showSettings();
         else if (screen == SCREEN_RENAME) {
             hideKeyboard();
             if (renameApp != null) showAppMenu(renameApp);
@@ -271,6 +319,71 @@ public final class MainActivity extends Activity {
         } else if (screen == SCREEN_SETTINGS || screen == SCREEN_APP_MENU) {
             showMain();
         }
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            handledSwipe = false;
+            swipeX = event.getX();
+            swipeY = event.getY();
+            trackingSwipe = screen == SCREEN_MAIN
+                    || (screen == SCREEN_WIDGETS && reminders.onList());
+            if (screen == SCREEN_MAIN && (swipeY >= main.getHeight() - main.getPaddingBottom() - dp(56)
+                    || (main.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? swipeX < dp(28)
+                    : swipeX > main.getWidth() - dp(28)))) trackingSwipe = false;
+        }
+        if (handledSwipe) return true;
+        if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL) trackingSwipe = false;
+        if (trackingSwipe && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
+            float dx = event.getX() - swipeX;
+            float dy = Math.abs(event.getY() - swipeY);
+            if (dy > ViewConfiguration.get(this).getScaledTouchSlop() && dy > Math.abs(dx)) trackingSwipe = false;
+            if (trackingSwipe && Math.abs(dx) > dp(64) && Math.abs(dx) > 2 * dy
+                    && (screen == SCREEN_MAIN || dx < 0)) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                trackingSwipe = false;
+                handledSwipe = true;
+                if (screen != SCREEN_MAIN) showMain();
+                else if (dx > 0) showWidgets();
+                return true;
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    private ReminderScreens reminderScreens() {
+        if (reminders == null) {
+            reminders = new ReminderScreens(this);
+            ReminderDelivery.store(this).registerOnSharedPreferenceChangeListener(reminderChanges);
+        }
+        return reminders;
+    }
+
+    private boolean openReminder(Intent intent) {
+        return intent != null && ReminderDelivery.OPEN.equals(intent.getAction()) && reminderScreens().open(intent);
+    }
+
+    private void refreshReminders() {
+        Context context = getApplicationContext();
+        ReminderDelivery.runInBackground(() -> ReminderDelivery.refresh(context, false));
+    }
+
+    private void showWidgets() {
+        refreshReminders();
+        reminderScreens().list();
+    }
+
+    boolean isShowingReminderScreen() {
+        return screen == SCREEN_WIDGETS && !isFinishing() && !isDestroyed();
+    }
+
+    void showReminderScreen(LinearLayout root) {
+        screen = SCREEN_WIDGETS;
+        setContentView(root);
     }
 
     // Asks to become the default Home app. Does nothing once it is the default.
@@ -293,6 +406,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 5 && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            reminderScreens().importCollections(data.getData());
+        }
         if (requestCode == REQ_OWNER) {
             Runnable action = pendingOwnerAction;
             pendingOwnerAction = null;
@@ -417,7 +533,7 @@ public final class MainActivity extends Activity {
         return m;
     }
 
-    private void showMain() {
+    void showMain() {
         screen = SCREEN_MAIN;
         appLimitsAdapter = null;
         limitApp = null;
@@ -493,6 +609,7 @@ public final class MainActivity extends Activity {
             setRowValue(v, sortAlpha ? "A to Z" : "Most used");
         });
         addRow(items, "Sort dock", "", v -> showSortDock(true));
+        addRow(items, "Widgets", "", v -> showWidgets());
         addRow(items, "Manage apps", "", v -> {
             try { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS)); }
             catch (Exception ignored) { }
@@ -634,7 +751,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private TextView actionButton(String text, int padH, View.OnClickListener click) {
+    TextView actionButton(String text, int padH, View.OnClickListener click) {
         TextView b = new TextView(this);
         b.setText(text);
         b.setTextSize(14);
@@ -883,7 +1000,7 @@ public final class MainActivity extends Activity {
         showAppMenu(a);
     }
 
-    private void hideKeyboard() {
+    void hideKeyboard() {
         View v = getCurrentFocus();
         InputMethodManager imm = getSystemService(InputMethodManager.class);
         if (imm != null && v != null) imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
@@ -966,7 +1083,7 @@ public final class MainActivity extends Activity {
         Collections.sort(shown, (x, y) -> {
             boolean bx = blockedKeys.contains(x.key), by = blockedKeys.contains(y.key);
             if (bx != by) return bx ? 1 : -1;
-            if (!sortAlpha && x.n != y.n) return y.n - x.n;
+            if (!sortAlpha && x.launches != y.launches) return Integer.compare(y.launches, x.launches);
             return x.label.compareToIgnoreCase(y.label);
         });
     }
@@ -1052,7 +1169,7 @@ public final class MainActivity extends Activity {
             }
             String custom = customLabels.getString(app.key, null);
             app.label = (custom != null && !custom.isEmpty()) ? custom : sysLabel;
-            app.n = counts.getInt(app.key, 0);
+            app.launches = counts.getInt(app.key, 0);
             res.byKey.put(app.key, app);
         }
 
@@ -1080,7 +1197,7 @@ public final class MainActivity extends Activity {
                         }
                         String custom = customLabels.getString(app.key, null);
                         app.label = (custom != null && !custom.isEmpty()) ? custom : sysLabel;
-                        app.n = counts.getInt(app.key, 0);
+                        app.launches = counts.getInt(app.key, 0);
                         res.byKey.put(app.key, app);
                     }
                 }
@@ -1119,7 +1236,6 @@ public final class MainActivity extends Activity {
 
     private void loadAsync() {
         final int gen = ++loadGen;
-        if (loadWorkingGen == gen) return;
         loadWorkingGen = gen;
         final String loc = getResources().getConfiguration().getLocales().get(0).toLanguageTag();
         final boolean includeClones = clones;
@@ -1152,6 +1268,7 @@ public final class MainActivity extends Activity {
                 reload = dirty = false;
                 loadAsync();
             }
+            if (byKey.isEmpty()) return;
         } else if (dirty) {
             dirty = false;
             bind();
@@ -1241,7 +1358,7 @@ public final class MainActivity extends Activity {
                         .setComponent(a.cn)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
             }
-            counts.edit().putInt(a.key, ++a.n).apply();
+            counts.edit().putInt(a.key, ++a.launches).apply();
             if (!sortAlpha && !dock.contains(a.key)) dirty = true;
             if (showUsage || !appLimits.isEmpty()) lastUsageUptime = 0;
             closePrevious(a.cn.getPackageName());
@@ -1460,7 +1577,7 @@ public final class MainActivity extends Activity {
             appLimits.put(a.key, mins);
             limits.edit().putInt(a.key, mins).apply();
         }
-        refreshLimitState(hasUsagePermission());
+        refreshLimitState();
         dirty = true;
         if (mins > 0 && lastUsageUptime == 0) syncUsage();
     }
@@ -1490,12 +1607,13 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshLimitState() {
-        refreshLimitState(hasUsagePermission());
+        refreshLimitState((showUsage || !appLimits.isEmpty()) && hasUsagePermission());
     }
 
     private void refreshLimitState(boolean perm) {
         blockedKeys.clear();
         rightLabels.clear();
+        if (!showUsage && appLimits.isEmpty()) return;
         for (App a : byKey.values()) {
             if (a.user != null) continue;
             String pkg = a.cn.getPackageName();
@@ -1572,22 +1690,21 @@ public final class MainActivity extends Activity {
     }
 
     private void syncUsage() {
-        long today = dayStartMs();
-        if (lastUsageDayStart != 0 && lastUsageDayStart != today) {
-            clearUsageState();
-            refreshLimitState();
-            notifyUsageViews();
-        }
-        boolean perm = hasUsagePermission();
-        if ((!showUsage && appLimits.isEmpty()) || !perm) {
+        if ((!showUsage && appLimits.isEmpty()) || !hasUsagePermission()) {
             ++usageGen;
             if (!usageMs.isEmpty() || !rightLabels.isEmpty() || !blockedKeys.isEmpty()
                     || lastUsageUptime != 0 || lastUsageDayStart != 0) {
                 clearUsageState();
-                refreshLimitState(perm);
+                refreshLimitState(false);
                 notifyUsageViews();
             }
             return;
+        }
+        long today = dayStartMs();
+        if (lastUsageDayStart != 0 && lastUsageDayStart != today) {
+            clearUsageState();
+            refreshLimitState(true);
+            notifyUsageViews();
         }
         if (usm == null || usageWorkingGen == usageGen) return;
         if (lastUsageUptime != 0 && SystemClock.uptimeMillis() - lastUsageUptime < 2000L) return;
@@ -1843,9 +1960,9 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private int dp(int v) { return (int) (v * density + 0.5f); }
+    int dp(int v) { return (int) (v * density + 0.5f); }
 
-    private LinearLayout column() {
+    LinearLayout column() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackgroundColor(BG);
@@ -1864,12 +1981,71 @@ public final class MainActivity extends Activity {
         return v;
     }
 
-    private void addRow(LinearLayout parent, String label, String value, View.OnClickListener click) {
+    LinearLayout pageItems() {
+        LinearLayout items = new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        return items;
+    }
+
+    TextView pageText(String text, int size, boolean secondary) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(size);
+        view.setTextColor(secondary ? SEC : TEXT);
+        return view;
+    }
+
+    void addPageHeader(LinearLayout root, String title, String backLabel, Runnable back,
+                       String actionLabel, int actionIcon, Runnable action) {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(56));
+        ImageView arrow = new ImageView(this);
+        arrow.setImageResource(R.drawable.ic_page_back);
+        arrow.setContentDescription(backLabel);
+        arrow.setScaleType(ImageView.ScaleType.CENTER);
+        arrow.setOnClickListener(v -> back.run());
+        header.addView(arrow, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView heading = pageText(title, 18, false);
+        heading.setMaxLines(2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        heading.setPaddingRelative(dp(4), dp(8), dp(8), dp(8));
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        if (action != null) header.addView(pageAction(actionLabel, actionIcon, action));
+        root.addView(header);
+        root.addView(rule());
+    }
+
+    TextView pageAction(String label, int icon, Runnable click) {
+        TextView action = pageText(label, 14, false);
+        action.setMinHeight(dp(48));
+        action.setMinWidth(dp(48));
+        action.setGravity(Gravity.CENTER);
+        action.setPaddingRelative(dp(12), dp(8), dp(16), dp(8));
+        if (icon != 0) {
+            action.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+            action.setCompoundDrawablePadding(dp(8));
+        }
+        action.setOnClickListener(v -> click.run());
+        return action;
+    }
+
+    void addPageSection(LinearLayout items, String title) {
+        TextView heading = pageText(title, 14, true);
+        heading.setPaddingRelative(dp(16), dp(16), dp(16), dp(8));
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        items.addView(heading);
+    }
+
+    void addPageDivider(LinearLayout items) { items.addView(rule()); }
+
+    void addRow(LinearLayout parent, String label, String value, View.OnClickListener click) {
         parent.addView(row(label, value, click));
         parent.addView(rule());
     }
 
-    private void addScrolled(LinearLayout s, LinearLayout items) {
+    void addScrolled(LinearLayout s, LinearLayout items) {
         ScrollView sv = new ScrollView(this);
         sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         sv.setVerticalScrollBarEnabled(false);

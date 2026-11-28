@@ -1,6 +1,6 @@
 # kld launcher
 
-An Android home launcher that shows a plain list of app names, most used first, plus a small dock of icons. Built to be as fast and as small as possible.
+An Android home launcher that shows a plain list of app names, most used first by default, plus a small dock of icons. Built to be as fast and as small as possible.
 
 ## Language
 
@@ -9,7 +9,7 @@ One launcher entry, identified by its component. An installed package with two l
 _Avoid_: Application, package, shortcut
 
 **App list**:
-The scrolling list of app names, sorted by the chosen sort order (most used by default). Holds every App that is not in the Dock.
+The scrolling list of app names, sorted by launch count or A to Z, with blocked Apps at the bottom. Holds every App that is not in the Dock.
 _Avoid_: Drawer, menu, home screen
 
 **Dock**:
@@ -28,6 +28,28 @@ _Avoid_: Pinned app, favourite
 The permanent gear in the Dock. It is not an App, does not use a Dock slot, and its position in the Dock can be sorted in Settings.
 _Avoid_: Gear icon, menu button
 
-**Launch count**:
-How many times an App has been opened from the launcher, from the App list or the Dock. Used to rank the App list.
-_Avoid_: Usage, frequency, score
+**Widget**:
+A Collection, Prayer times, or Group on the Widgets page or inside a Group. Each widget has its own settings and can be edited, moved, or deleted.
+
+**Collection**:
+A group of text entries, with repeat counts, optional descriptions, and source references. A Collection can have a Reminder or no Reminder. Imported Arabic azkar and user-created text use the same Collection widget.
+
+**Collection entry**:
+One piece of text in a Collection, with a repeat count and optional description and source references.
+
+**Group**:
+A named page containing widgets, including other Groups. Deleting a Group moves its widgets to its parent page.
+
+**Prayer times**:
+A widget showing the day's prayer times calculated from the phone's location and local time zone. Collection reminders after Fajr or Maghrib use these same calculations.
+
+**Reminder**:
+An optional setting of a Collection, not a widget type. It can use a custom Schedule or a quiet notification after Fajr or Maghrib.
+
+**Schedule**:
+The dates, times, or repeat intervals that determine when a Collection's Reminder is due.
+
+**Priority**:
+How a custom scheduled collection Reminder calls for attention. Gentle uses a floating pill while the phone is in use and a quiet notification when the phone is locked or the pill is unavailable. Must-Read uses an audible alert and keeps the delivery pending until the user handles it. Prayer-relative reminders are quiet.
+
+Collections share repetition and completion controls: tapping the full entry or Read once decreases its remaining count; the final tap (Finished) hides it. Stop after completing today is available on every Collection and defaults to On. Progress survives app restarts, completed entries are skipped by rotating reminders, and completing a Collection suppresses its reminders until the next local day. Turning the option Off resets scheduled progress for each occurrence; collections without a scheduled occurrence track the local day.
