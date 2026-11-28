@@ -112,24 +112,39 @@ final class ReminderScreens {
         if (widgets.size() > 1) row(items, "Reorder widgets", "", this::reorder);
         for (JSONObject item : widgets) {
             String type = item.optString("type", "collection");
-            if (!type.equals("collection")) {
-                row(items, item.optString("title"), type.equals("group") ? "Group" : "Prayer times", () -> {
-                    if (type.equals("group")) { parent = item.optString("id"); list(); }
-                    else { prayerWidget = item.optString("id"); prayerTimes(); }
-                });
-                continue;
-            }
             JSONArray texts = item.optJSONArray("entries");
             String mode = item.optString("reminderMode", "schedule");
-            String status = (texts == null ? 0 : texts.length()) + " entries";
-            if (mode.equals("schedule")) status += " · " + scheduleSummary(item.optJSONObject("schedule"));
-            else if (!mode.equals("off")) status += " · " + prayerReminder(item);
-            LinearLayout card = activity.pageItems();
-            card.setPaddingRelative(activity.dp(16), activity.dp(12), activity.dp(16), activity.dp(12));
-            card.addView(activity.pageText(item.optString("title"), 20, false));
-            card.addView(activity.pageText(status, 14, true));
-            card.setFocusable(true);
-            card.setOnClickListener(v -> read(item.optString("id"), 0));
+            String status = type.equals("group") ? "Group" : type.equals("prayer") ? "Prayer times"
+                    : (texts == null ? 0 : texts.length()) + " entries";
+            if (type.equals("collection")) {
+                if (mode.equals("schedule")) status += " · " + scheduleSummary(item.optJSONObject("schedule"));
+                else if (!mode.equals("off")) status += " · " + prayerReminder(item);
+            }
+            LinearLayout card = new LinearLayout(activity);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setMinimumHeight(activity.dp(64));
+            card.setPaddingRelative(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(8));
+            android.widget.ImageView icon = new android.widget.ImageView(activity);
+            icon.setImageResource(type.equals("group") ? R.drawable.ic_widget_group
+                    : type.equals("prayer") ? R.drawable.ic_widget_prayer : R.drawable.ic_widget_collection);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            card.addView(icon, new LinearLayout.LayoutParams(activity.dp(24), activity.dp(24)));
+            LinearLayout labels = activity.pageItems();
+            labels.setPaddingRelative(activity.dp(16), 0, 0, 0);
+            TextView titleView = activity.pageText(item.optString("title"), 18, false);
+            titleView.setGravity(Gravity.START);
+            labels.addView(titleView);
+            if (!status.equalsIgnoreCase(item.optString("title"))) {
+                TextView statusView = activity.pageText(status, 14, true);
+                statusView.setGravity(Gravity.START);
+                labels.addView(statusView);
+            }
+            card.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+            card.setOnClickListener(v -> {
+                if (type.equals("group")) { parent = item.optString("id"); list(); }
+                else if (type.equals("prayer")) { prayerWidget = item.optString("id"); prayerTimes(); }
+                else read(item.optString("id"), 0);
+            });
             items.addView(card);
             activity.addPageDivider(items);
         }
@@ -377,10 +392,10 @@ final class ReminderScreens {
             entry.setOnClickListener(v -> read.accept(false));
             entry.setContentDescription(text + " · " + remaining + " remaining. Tap after each reading.");
             LinearLayout actions = new LinearLayout(activity);
-            TextView once = activity.pageAction("", R.drawable.ic_read_once, () -> read.accept(false));
+            TextView once = activity.pageAction("Read once", R.drawable.ic_read_once, () -> read.accept(false));
             once.setContentDescription("Read once");
             actions.addView(once);
-            TextView all = activity.pageAction("", R.drawable.ic_read_all, () -> read.accept(true));
+            TextView all = activity.pageAction("Finish", R.drawable.ic_read_all, () -> read.accept(true));
             all.setContentDescription("Finish repetitions");
             actions.addView(all);
             items.addView(actions);
@@ -481,8 +496,7 @@ final class ReminderScreens {
                 TimeZone.getDefault());
         String[] names = {"الفجر", "الشروق", "الظهر", "العصر", "المغرب", "العشاء"};
         for (int i = 0; i < names.length; i++) row(items, names[i], timeOfDay(times[i]), null);
-        activity.addPageSection(items, "Calculation: Egyptian Survey · Phone local time");
-        activity.addPageSection(items, "Reminders are set in each collection’s settings.");
+        activity.addPageSection(items, "Egyptian Survey · Phone local time\nReminders are set in each collection’s settings.");
         row(items, "Refresh phone location", "", this::captureLocation);
     }
 
@@ -1131,7 +1145,7 @@ final class ReminderScreens {
     private TextView body(LinearLayout items, String text) {
         TextView view = activity.pageText(text, 18, false);
         int padding = activity.dp(16);
-        view.setPadding(padding, padding, padding, padding);
+        view.setPadding(padding, activity.dp(8), padding, activity.dp(8));
         items.addView(view, new LinearLayout.LayoutParams(-1, -2));
         return view;
     }

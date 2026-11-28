@@ -447,7 +447,8 @@ public final class MainActivity extends Activity {
                 if (r == null) {
                     r = new LinearLayout(MainActivity.this);
                     r.setGravity(Gravity.CENTER_VERTICAL);
-                    r.setPadding(pad, pad, pad, pad);
+                    r.setPadding(pad, dp(8), pad, dp(8));
+                    r.setMinimumHeight(dp(48));
 
                     TextView name = new TextView(MainActivity.this);
                     name.setTextSize(20);
@@ -2078,10 +2079,11 @@ public final class MainActivity extends Activity {
         LinearLayout r = new LinearLayout(this);
         r.setMinimumHeight(dp(48));
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(16), dp(16), dp(16), dp(16));
+        r.setPadding(dp(16), dp(12), dp(16), dp(12));
         TextView l = new TextView(this);
         l.setTextSize(18);
         l.setTextColor(TEXT);
+        l.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         l.setSingleLine(true);
         l.setEllipsize(TextUtils.TruncateAt.END);
         l.setText(label);
@@ -2090,6 +2092,7 @@ public final class MainActivity extends Activity {
         val.setTextSize(14);
         val.setTextColor(SEC);
         val.setText(value);
+        if (!value.isEmpty()) val.setPaddingRelative(dp(16), 0, 0, 0);
         r.addView(val);
         if (click != null) r.setOnClickListener(click);
         return r;
